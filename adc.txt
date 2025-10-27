@@ -1,0 +1,150 @@
+#include "stm32f4xx.h"
+#define ADC1_DR_ADDRESS (uint32_t) 0x40012000|0x00000100|0x4C; // taille 32
+int ADC1_DMA_Buffer[2];  // taille 32
+
+
+void configuration()
+{
+RCC->AHB1ENR = 1<<3; //Clocks for GPIOD
+GPIOD->MODER = 0x55555555; //PORTD: PINs 0..15 are configured as output
+GPIOD->PUPDR=0x55555555; //Actvate pull-up for each pin 0=> 15
+GPIOD->OSPEEDR=0xFFFFFFFF; //GPIOD:EACH PIN Very high speed (The register OSPEEDER is configured only when the PORT is
+}
+
+
+void ADC_Init (void)
+{
+	
+//1. Enable ADC and GPIO clock
+	RCC->APB2ENR |= (1<<8);  // enable ADC1 clock
+	RCC->AHB1ENR |= (1<<0);  // enable GPIOA clock
+	
+//2. Set the prescalar in the Common Control Register (CCR)	
+	ADC->CCR |= 1<<16;  		 // PCLK2 divide by 4
+	
+//3. Set the Scan Mode and Resolution in the Control Register 1 (CR1)	
+	ADC1->CR1 = (1<<8);    // SCAN mode enabled
+	ADC1->CR1 &= ~(1<<24);   // 12 bit RES
+	
+//4. Set the Continuous Conversion, EOC in Control Reg 2 (CR2)
+	ADC1->CR2 |= (1<<1);     // enable continuous conversion mode
+	ADC1->CR2 |= (1<<10);    // EOC after each conversion
+	
+//5. Set the Sampling Time for the channels	
+	ADC1->SMPR2 &= ~((1<<3) | (1<<12));  // 3 cycles for channel 1(bit3) and channel 4(bit12)
+
+//6. Set the Regular channel sequence length in ADC_SQR1
+	ADC1->SQR1 |= (1<<20);   // SQR1_L =1 for 2 conversions
+  ADC1->SQR3=(0x1<<0)|(0x4<<5);
+	
+//7. Set the Respective GPIO PINs in the Analog Mode	
+	GPIOA->MODER |= (3<<2);  // analog mode for PA 1 (chennel 1)
+	GPIOA->MODER |= (3<<8);  // analog mode for PA 4 (channel 4)
+}
+
+
+void ADC_Enable (void)
+{
+//1.Enable ADC
+	ADC1->CR2 |= 1<<0;   
+	
+//2.Enable the selected ADC DMA request after last transfer:DDS
+	ADC2->CR2 |= 1<<9;
+
+//3. Enable the selected ADC DMA request
+    ADC2->CR2 |= 1<<8;
+
+//4.Enable the selected ADC conversion for regular group:SWSTART
+    ADC2->CR2 |=1<<30;
+}
+
+
+void P_ADC1d_InitDMA(void)
+{
+//1.DMA2 clock enabled
+    RCC->AHB1ENR |= (1<<22);
+
+//2.Channel selection : channel 0 :CHSEL
+    DMA2_Stream0->CR|= (0<<25) | (0<<26)| (0<<27);
+
+//3.Data transfer direction : Peripheral-to-memory: DIR
+   DMA2_Stream0->CR|= (0<<6) | (0<<7);
+
+//4.  Peripheral increment mode :Peripheral address pointer is fixed:PINC
+  DMA2_Stream0->CR |= (0<<9);
+
+//5.Memory increment mode : Memory address pointer is fixed
+  DMA2_Stream0->CR |= (1<<10);
+
+//6.Peripheral data size : half_word (16-bit):PSIZE **
+  DMA2_Stream0->CR|=1<<12;
+
+//7.Memory data size : half_word (16-bit):MSIZE **
+  DMA2_Stream0->CR|=1<<14;
+
+//8.Circular mode enabled:CIRC
+  DMA2_Stream0->CR|= 1<<8;
+
+//9.Priority level : High:PL
+  DMA2_Stream0->CR|=1<<17;
+
+//12.Number of data items to transfer :NDT
+   DMA2_Stream0->NDTR =2;
+
+//13.Peripheral address
+   DMA2_Stream0->PAR = ADC1_DR_ADDRESS;// PAR=0x40012000|0x00000100|0x4C;
+
+//14.Memory 0 address
+   DMA2_Stream0->M0AR = (uint32_t)(&ADC1_DMA_Buffer[0]);
+
+//15. Transfer complete interrupt enable:TCIE
+   DMA2_Stream0->CR |= 1<<4;
+
+// 16. autorisation coter NVIC
+   NVIC_EnableIRQ(DMA2_Stream0_IRQn);
+	 
+DMA2_Stream0->CR |= 1<<0;	 
+
+}
+
+
+int main ()
+{
+	//SysClockConfig ();
+	ADC_Init ();
+	ADC_Enable ();
+	P_ADC1d_InitDMA();
+	while (1)
+	{
+
+
+	}
+
+}
+
+void DMA2_Stream0_IRQ_Handler()
+{
+	int value;
+	 if(DMA2->LISR&(1<<5))
+	  {
+		 value= ADC1_DMA_Buffer[0];
+		 if(value>1000)
+		 {
+			 GPIOD->ODR |=0x8000;
+		 }
+		 else
+		 {
+     GPIOD->ODR &=~0x8000;			 
+		 }
+		 value= ADC1_DMA_Buffer[1];
+		 if(value>1000)
+		 {
+			 GPIOD->ODR |=0x4000;
+		 }
+		  else
+		 {
+			 GPIOD->ODR &=~0x4000;
+		 }
+	    DMA2->LIFCR|=1<<5;
+	  }
+}

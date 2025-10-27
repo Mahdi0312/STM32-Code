@@ -1,0 +1,175 @@
+#include <stdio.h>
+#include "STM32F4xx.h"
+__IO uint16_t ADCBuffer;
+char text[60];
+/******************************************************************************/
+//         analog input: PA3       interrupt button: PA0
+//                      PB10: TX / PB11: RX /
+//            generation PWM pin: PD12, PD13, PD14, PD15
+/*****************************************************************************/
+
+/****************************************TEMPO**********************************/
+void Delay(__IO uint32_t nCount)
+{
+	while(nCount--);
+}
+/*******************************Configuration clock system ********************/
+void SystemInit_1()
+{
+	RCC->CFGR |= 0x00009400; // // AHB_presc=1  APB1_presc=4 APB2_pres=2 PPRE1=101(APB2)   PPRE2=100(APB1)  HPRE=0000(AHB)
+	RCC->CR |= 0x00010000; // HSE on
+	while (!(RCC->CR & 0x00020000));// wait until HSE ready
+	RCC->PLLCFGR = 0x07402A04; // PLL  M=4, N=168, P=2  Q=7 -> frequence  168 Mhz
+	RCC->CR |= 0x01000000; // PLL_ON
+	while(!(RCC->CR & 0x02000000)); // wait Pll_ready
+	RCC->CFGR |= 0x00000002;         // PLL sélectionnée pour système clock
+	while ((RCC->CFGR & 0x0000000F) != 0x0000000A); // PLL used as the system clock
+}
+
+/*********************************************************************************
+USART3 configuration :
+*********************************************************************************/
+void UsartInit()   // frequence max pour le groupe APB1=42 MHZ
+{
+	RCC->AHB1ENR |= 0x00000002; // Enable clock for GPIOB
+	RCC->APB1ENR|=0x00040000; // Enable clock for USART3
+	GPIOB->AFR[1]=0x00007700; // //enable USART3_TX to PB10 and USART3_RX to PB11
+	GPIOB->MODER|=0x2AA00000; // configuring the USART3 ALTERNATE function to PB10 and PB11
+	USART3->BRR=0X1112; // 9600 Baud=fck/(16*BRR)-> BRR=273.43
+                            // DIV_Mantissa[11:0]=273=0x111   DIV_Fraction[3:0]=0.43*8=3.44=3
+                            // BRR = (DIV_Mantissa[11:0]<<4)+DIV_Fraction=(0x111<<4)+3=0x1113 erreur=0.09%
+	USART3->CR1|=0x0000202C; // USART3 enable
+
+}
+/*********************************************************************************
+*************************configuration ADC****************************************
+*********************************************************************************/
+void config_PIN_ADC()
+{
+   RCC->AHB1ENR |= 0x00000001; // Enable clock for GPIOA
+   GPIOA->MODER |= 0x000000C0; // MODE Register -> PA3 are analog inputs
+
+}
+void ADC_config()  // frequence max pour le groupe APB2 est 84 MHZ
+{
+   RCC->APB2ENR |=1<<8;  // clock enable for ADC1
+   ADC->CCR=0x00000006;   // NO DMA
+   ADC1->CR2=1<<0;        // ADC1 ON
+   ADC1->SMPR2=0;         // 3 cycles
+   ADC1->SQR3=0x3; // regular sequence registre 3
+
+// résolution=12 bits = 12 cycles
+// 12+3= 15 cycles
+// 15/(84*10¨6)=0.1785 us -> 5.6 Mech/s
+}
+void demarrage_ADC()
+{
+   ADC1->CR2 |=1<<30;               // demmare la conversion
+   while((ADC1->SR & 0x2)==0);  // wait for ADC1 conversion to complete
+   ADCBuffer=ADC1->DR;
+   TIM4->CCR1=ADCBuffer;
+   TIM4->CCR2=ADCBuffer;
+   TIM4->CCR3=ADCBuffer;
+   TIM4->CCR4=ADCBuffer;
+}
+/*******************************************************************************
+**********************interface TIM4 config en PWM for PD12...15****************
+********************************************************************************/
+void PWM_config()  // frequence max pour le groupe APB1 est 84 MHZ
+{
+	RCC->APB1ENR |= RCC_APB1ENR_TIM4EN;    // RCC->APB1ENR |= 0x1<<2;
+	RCC->AHB1ENR |= RCC_AHB1ENR_GPIODEN;   // RCC->AHB1ENR |= 0x1<<3;
+	GPIOD->MODER = GPIO_MODER_MODER12_1 | GPIO_MODER_MODER13_1 | GPIO_MODER_MODER14_1 | GPIO_MODER_MODER15_1;
+	GPIOD->AFR[1] = 0x22220000;
+	TIM4->CCER |= 0x1111;
+	TIM4->CCMR1|=0x6060;
+	TIM4->CCMR2|=0x6060;
+	TIM4->CR1 |= TIM_CR1_CEN;
+	TIM4->PSC = 100;
+	TIM4->ARR = 2000;
+        // période = T=[(100+1)*(2000*1)]/(84*10^6)=2.405 ms  f=1/T=415.63Hz
+	TIM4->CCR1 = 0;
+	TIM4->CCR2 = 0;
+	TIM4->CCR3 = 0;
+	TIM4->CCR4 = 0;
+}
+
+/****************************dedordement chaque Ti second **************************/
+void config_TIM6()  // frequence max pour le groupe APB1 est 84 MHZ
+{
+	RCC->APB1ENR = 0x00000010; // Enable TIM6 clock
+	TIM6->PSC = 41999; // Set prescaler to 41999 Freq_TIMER=HSE/41999
+	TIM6->ARR = 59; // Set auto-reload to 59 Periode_TIMER= (1/Freq_TIMER)x59
+        // période = T=[(41999+1)*(59*1)]/(84*10^6)=0.03 s  f=1/T=33.33HZ
+	TIM6->CR1 &=0x0000; // Multiple pulse mode TIM6->CR1 &=~TIM_CR1_OPM;
+	TIM6->EGR |= 0x01; // Force update
+	TIM6->SR = 0x0000; // Clear the update flag
+	TIM6->DIER |= 0x0001; // Enable interrupt on update event
+	NVIC_EnableIRQ(TIM6_DAC_IRQn); // Enable TIM6 IRQ
+	TIM6->CR1 |= 0x0001; // Enable TIM6 counter
+}
+/***********************configuration d'une interruption exterieur*****************/
+/*void exticonf0(void)
+{
+   RCC->APB2ENR |=0x000004000; //clock SYSCFG - system configuration controller , necessary for interrupt
+   SYSCFG->EXTICR[0] |= 0x0000; //select PA0 to make IRQ EXTI 1
+   EXTI->RTSR |= 0x00000001; //  front montant
+   EXTI->IMR |=  0x00000001; //  autorisaion d'interruption
+   NVIC_EnableIRQ(EXTI0_IRQn); //enable IRQ for ext. signals , line EXTI0_IRQn autorisation au niveau de NVIC
+   NVIC_SetPriority(EXTI0_IRQn,8); // valeur de priorité entre 5 et 8 // 8 hight priority
+}*/
+
+void SendChar(char Tx)
+{
+	while((USART3->SR&0x80)==0); // On attend à ce que TXBUFF soit vide (libere) ou (FLAG TXNE=1) ou Le caractere est envoyé
+	USART3->DR=Tx;
+}
+void SendTxt(char *Adr)
+{
+	while(*Adr)
+{
+	SendChar(*Adr);
+	Adr++;
+}
+}
+char receive_data()
+{
+	char RXCH = USART3->DR;
+	return RXCH;
+}
+void MESSAGE_WELCOM()
+{
+	SendTxt("TEST UART ");
+	SendTxt("\n");
+	SendTxt("WELCOM");
+	SendTxt("\n");
+}
+
+/***********************************************************************/
+/*|----------------------- "main"--------------------------------------*/
+/***********************************************************************/
+int main()
+{
+//  configuration des intrefaces
+	SystemInit_1();
+	UsartInit();
+	config_PIN_ADC();
+	ADC_config();
+	PWM_config();
+	config_TIM6();
+	//exticonf0();
+	while(1);
+}
+/*-----------------configuration d'une fonction d'interruption-----------------------------*/
+void TIM6_DAC_IRQHandler()
+{
+    if((TIM6->SR & 0x0001) != 0)// If update flag is set
+			{
+				demarrage_ADC();
+				sprintf(text,"ch= %d",ADCBuffer);
+				SendTxt(text);
+				SendTxt("\n");
+				Delay(10000);
+			}
+			TIM6->SR &= 0x0000; // Interrupt has been handled
+}

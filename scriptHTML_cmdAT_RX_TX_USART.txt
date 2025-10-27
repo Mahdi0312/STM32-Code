@@ -1,0 +1,348 @@
+#include "stm32f4xx.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/**************page HTML************************************/
+char page[67][400]={"<html lang='fr'><head><meta http-equiv='refresh' content='60' name='viewport' content='width=device-width, initial-scale=1'/>",
+"<link rel='stylesheet' href='https://maxcdn.bootstrapcdn.com/bootstrap/3.3.7/css/bootstrap.min.css'><script src='https://ajax.googleapis.com/ajax/libs/jquery/3.1.1/jquery.min.js'></script><script src='https://maxcdn.bootstrapcdn.com/bootstrap/3.3.7/js/bootstrap.min.js'></script>",
+"<title>ESP8266 Demo - www.projetsdiy.fr</title></head><body>",
+"<div class='container-fluid'>",
+"<div class='row'>",
+"<div class='col-md-12'>",
+"<h1>Demo Webserver ESP8266 + Bootstrap</h1>",
+"<h3>Mini station m&eacute;t&eacute;o</h3>",
+"<ul class='nav nav-pills'>",
+"<li class='active'>",
+"<a href='#'> <span class='badge pull-right'>",
+"t",
+"</span> Temp&eacute;rature</a>",
+"</li><li>",
+"<a href='#'> <span class='badge pull-right'>",
+"h",
+"</span> Humidit&eacute;</a>",
+"</li><li>",
+"<a href='#'> <span class='badge pull-right'>",
+"p",
+"</span> Pression atmosph&eacute;rique</a></li>",
+"</ul>",
+"<table class='table'>",
+"<thead><tr><th>Capteur</th><th>Mesure</th><th>Valeur</th><th>Valeur pr&eacute;c&eacute;dente</th></tr></thead>",
+"<tbody>",
+"<tr><td>DHT22</td><td>Temp&eacute;rature</td><td>",
+"t",
+"&deg;C</td><td>",
+"-</td></tr>",
+"<tr class='active'><td>DHT22</td><td>Humidit&eacute;</td><td>",
+"h",
+"%</td><td>",
+"-</td></tr>",
+"<tr><td>BMP180</td><td>Pression atmosph&eacute;rique</td><td>",
+"p",
+"mbar</td><td>",
+"-</td></tr>",
+"</tbody></table>",
+"<h3>GPIO</h3>",
+"<div class='row'>",
+"<div class='col-md-4'><h4 class ='text-left'>D5 ",
+"<span class='badge'>",
+"etatGpio[0]",
+"</span></h4></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D5' value='1' class='btn btn-success btn-lg'>ON</button></form></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D5' value='0' class='btn btn-danger btn-lg'>OFF</button></form></div>"
+"<div class='col-md-4'><h4 class ='text-left'>D6 ",
+"<span class='badge'>",
+"etatGpio[1]",
+"</span></h4></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D6' value='1' class='btn btn-success btn-lg'>ON</button></form></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D6' value='0' class='btn btn-danger btn-lg'>OFF</button></form></div>",
+"<div class='col-md-4'><h4 class ='text-left'>D7 ",
+"<span class='badge'>",
+"etatGpio[2]",
+"</span></h4></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D7' value='1' class='btn btn-success btn-lg'>ON</button></form></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D7' value='0' class='btn btn-danger btn-lg'>OFF</button></form></div>",
+"<div class='col-md-4'><h4 class ='text-left'>D8 ",
+"<span class='badge'>",
+"etatGpio[3]",
+"</span></h4></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D8' value='1' class='btn btn-success btn-lg'>ON</button></form></div>",
+"<div class='col-md-4'><form action='/' method='POST'><button type='button submit' name='D8' value='0' class='btn btn-danger btn-lg'>OFF</button></form></div>",
+"</div>",
+"<br><p><a href='http://www.projetsdiy.fr'>www.projetsdiy.fr</p>",
+"</div></div></div>",
+"</body></html>"};
+
+
+
+//************************************************************
+char txt[100];
+char text[100];
+int j=-1;
+char text1[1000];
+char text3[500];
+char text2[500];
+char text4[500];
+char received2[500];
+char received3[500];
+char send_page[500];
+char conn[10]="+IPD,";
+int i,k;
+int j1=0,trouve=0;
+
+
+/**********************************************************************************
+    //System clock TIMER SYSCLK=168MHz
+ **********************************************************************************/
+void SystemInit_1()
+{
+
+  RCC->CFGR |= 0x0000B400;        // AHB_presc=1  APB1_presc=4
+  RCC->CR |= 0x00010000;          // HSE_ON
+  while (!(RCC->CR & 0x00020000));// wait until HSE READY
+
+  RCC->PLLCFGR = 0x07402A04;      // PLL  M=4, N=168, P=2  Q=7 yapalim   168 Mhz
+  RCC->CR |= 0x01000000;          // PLL_ON
+  while(!(RCC->CR & 0x02000000)); // wait Pll_ready
+
+  FLASH->ACR = 0x00000605;        // Flash ROM icin 5 Wait state secelim ve ART yi aktif edelim (Rehber Sayfa 55)
+  RCC->CFGR |= 0x00000002;        // Sistem Clk u PLL uzerinden besleyelim
+  while ((RCC->CFGR & 0x0000000F) != 0x0000000A); // Besleninceye kadar bekle
+
+}
+
+/**********************************************************************************
+    //Fonction delay
+ **********************************************************************************/
+void delay(int ncount)
+{
+	while(ncount--);
+}
+
+
+
+/**********************************************************************************
+    //PREPARATION DE L'INTERFACE USART POUR LA TRANSMISION ET LA RECUPERARION DES DONNEES(pinTX: PB10 pinRX:PB11)
+ **********************************************************************************/
+void Usart3_Init()
+{
+  // Enable clock for GPIOB
+  RCC->AHB1ENR |= 0x00000002;
+  // Enable clock for USART3
+  RCC->APB1ENR|=0x00040000;
+  //enable USART3_TX to PB10 and USART3_RX to PB11
+  GPIOB->AFR[1]|=0x00007700;
+  // configuring the USART3 ALTERNATE function  to PB10 and PB11
+  GPIOB->MODER|=0x2AA00000;
+
+  USART3->BRR=0X016d;  //  BaudRate:115200
+ // USART3->BRR=0X0A4;//256000baud
+  //USART3->BRR     = 0x0890;      // 19200 baud
+  //USART4->BRR     = 0x0450;      // 38400 baud
+  //USART4->BRR     = 0x02e0;      // 57600 baud
+  //USART4->BRR     = 0x016d;      // 115200 baud
+
+  // USART3 enable
+  USART3->CR1|=0x0000200C;
+  // PERMISSION D'INTERRUPTION
+  // NVIC->ISER[1]|=0x80;
+}
+
+void Usart2_Init() //TX(PA2) RX(PA3)
+{
+  // Enable clock for GPIOA
+  RCC->AHB1ENR |= 0x00000001;
+  // Enable clock for USART2
+  RCC->APB1ENR|=0x00020000;
+  //enable USART3_TX to PA2 and USART3_RX to PA3
+  GPIOA->AFR[0]|=0x00007700;
+  // configuring the USART2 ALTERNATE function  to PA2 and PA3
+  GPIOA->MODER|=0x000000A0;
+  //  BaudRate:115200
+  USART2->BRR=0X16d;
+  //USART2->BRR=0X0A4;//256000baud
+  //USART3->BRR     = 0x0890;      // 19200 baud
+  //USART4->BRR     = 0x0450;      // 38400 baud
+  //USART4->BRR     = 0x02e0;      // 57600 baud
+  //USART4->BRR     = 0x016d;      // 115200 baud
+
+  // USART3 enable
+  USART2->CR1|=0x0000202C;
+  // PERMISSION D'INTERRUPTION
+  NVIC_EnableIRQ(USART2_IRQn);
+}
+
+
+
+
+/**********************************************************************************
+    //TRANSMISION 1
+ **********************************************************************************/
+
+void SendChar_usart3(char Tx)
+{
+	while((USART3->SR&0x80)==0);  // On attend ce que TXBUFF soit vide (libere) ou (FLAG TXNE=1) ou Le caractere est envoyÃ©
+	USART3->DR=Tx;
+}
+
+
+void SendChar_usart2(char Tx)
+{
+	while((USART2->SR&0x80)==0);  // On attend  ce que TXBUFF soit vide (libere) ou (FLAG TXNE=1) ou Le caractere est envoyÃ©
+	USART2->DR=Tx;
+}
+
+/**********************************************************************************
+    //TRANSMISION d'une chaine re: STRING
+ **********************************************************************************/
+void SendTxt_usart3(char *Adr)
+{
+  while(*Adr)
+  {
+    SendChar_usart3(*Adr);
+    Adr++;
+  }
+}
+
+
+void SendTxt_usart2(char *Adr)
+{
+  while(*Adr)
+  {
+    SendChar_usart2(*Adr);
+    Adr++;
+  }
+}
+
+/**********************************************************************************
+    //Reception 1 seul
+ **********************************************************************************/
+
+char receive_data_usart3()  //if((USART3->SR & 0x0020))  FLAG RXNE=1 BUFFER_RX est plein est pret Ã  lire
+{
+	char read_character3=USART3->DR; //lecture du caractere et Le flag RXNE reviend Ã  0
+	return read_character3;
+}
+
+
+
+char receive_data_usart2()  //if((USART3->SR & 0x0020))  FLAG RXNE=1 BUFFER_RX est plein est pret Ã  lire
+{
+	char read_character2=USART2->DR; //lecture du caractere et Le flag RXNE reviend Ã  0
+	return read_character2;
+}
+
+
+void receive_string_usart3()
+{
+    	 while((USART3->SR & 0x0020)!=0)
+         {
+    		 j++;
+    		 received3[j-1]=receive_data_usart3();
+    		// sprintf(text3,"%c",received3[j-1]);
+    		 SendTxt_usart3(received3);
+    		 //SendTxt_usart2(received3);
+         }
+}
+//******************************************************************
+//******************************************************************
+//                    fonction pour envoyer la page web
+//******************************************************************
+//******************************************************************
+int taille(char *Adr)
+{
+	int i=0;
+	while(*Adr)
+	  {
+	    i++;
+	    Adr++;
+	  }
+	return i;
+}
+void envoyer_page_web(char *Adr)
+{
+	int n;  // returne taille de chaque qcript
+	int j=0;
+	for (j=0; j<67 ; j++)
+	{
+		n=taille(page[j])+2;
+		sprintf(text4,"AT+CIPSEND=0,%d\r\n",n);
+		SendTxt_usart2(text4);
+		delay(1600000);  // 2 seconde delay
+		sprintf(text4,"%s\r\n",page[j]);
+		SendTxt_usart2(text4);
+		delay(1600000);  // 2 seconde delay
+	}
+}
+
+int main (void)
+{
+
+//*****************************SYSTEM_CLOCK***************************************
+
+	//SYSTEM CLOCK: Freq_SYSCLK=HSE x PLL =HSEx (N/MP)=8x(168/4x2)=168MHz // delay(21000000)=1 seconde
+	 SystemInit_1();
+
+	 //interface USART2 PA2(TX) PA3(RX)
+	  Usart2_Init(); //Baudrate 256000bit/s
+
+     //interface USART3 PB10(TX) PB11(RX)
+      Usart3_Init(); //Baudrate 256000bit/s
+
+
+
+      SendTxt_usart2("AT\r\n");
+      delay(21000000);  // 3 seconde delay
+      SendTxt_usart2("AT+RST\r\n");
+      delay(21000000);  // 3 seconde delay
+      SendTxt_usart2("AT+CWQAP\r\n");
+      delay(160000000);  // 2 seconde delay
+      SendTxt_usart2("AT+CWMODE=1\r\n");
+      delay(160000000);  // 2 seconde delay
+      SendTxt_usart2("AT+CWJAP=\"Mahdi\",\"hammami123\"\r\n");
+      delay(160000000);  // 2 seconde delay
+      SendTxt_usart2("AT+CIFSR\r\n");
+      delay(160000000);  // 2 seconde delay
+      SendTxt_usart2("AT+CIPMUX=1\r\n");
+      delay(160000000);  // 2 seconde delay
+      SendTxt_usart2("AT+CIPSERVER=1,80\r\n");
+      delay(160000000);  // 2 seconde delay
+      SendTxt_usart2(" AT+CIPSTO=2000\r\n");
+      delay(160000000);  // 2 seconde delay
+
+
+
+     while (1)
+     {
+    	 /*envoyer_page_web(page);
+    	 delay(160000000);  // 2 seconde delay
+    	 SendTxt_usart2("AT+CIPBUFRESET=0\r\n");
+         delay(160000000);  // 2 seconde delay
+         SendTxt_usart2("AT+CIUPDATE\r\n");
+         delay(160000000);  // 2 seconde delay*/
+    	 if(trouve==1)
+    	 {
+    		 trouve=0;
+    		 envoyer_page_web(page);
+    		 delay(160000000);  // 2 seconde delay
+    		 SendTxt_usart2("AT\r\n");
+    		 delay(160000000);  // 2 seconde delay*/
+    	 }
+     }
+}
+
+
+void   USART2_IRQHandler()
+{
+	if((USART2->SR & 0x0020)!=0) //TEST FLAG RXNE
+    {
+		int n1=taille(conn);
+		j++;
+		received2[j]=receive_data_usart2();
+		sprintf(text2,"%c",received2[j]);
+		SendTxt_usart3(text2);
+		if(received2[j]==conn[j1]) {j1++;}
+		else {j1=0;}
+		if(j1==n1) {trouve=1;}
+    }
+ }

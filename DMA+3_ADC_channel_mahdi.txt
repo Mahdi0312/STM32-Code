@@ -1,0 +1,260 @@
+s#include "stm32f4xx.h"
+#include<stdio.h>
+
+/*********************************************************************
+----------------------------------------------------------------------
+| pin adc: PA1,PA2 & PA3       pin interrupt butten: PA0             |
+|                                                                    |
+|             generation PWM pin: PD12...PD15                        |
+|      Serial communication + bluetooth RX:PB1 & TX:PB0              |
+----------------------------------------------------------------------
+*********************************************************************/
+
+char caractere[30];
+uint32_t tmpreg1 = 0;
+uint8_t tmpreg2 = 0;
+int ncount;
+#define  ADC2d_ANZ   3 
+int ADC2_DMA_Buffer[ADC2d_ANZ];  // Globaler ADC-Buffer
+
+#define ADC_BASE_ADR        ((uint32_t)0x40012000)
+#define ADC_ADC2_OFFSET     ((uint32_t)0x00000100)
+#define ADC_REG_DR_OFFSET     0x4C
+
+#define ADC2_DR_ADDRESS    (ADC_BASE_ADR | ADC_ADC2_OFFSET | ADC_REG_DR_OFFSET)
+
+void DMA_config()
+{
+	RCC->AHB1ENR |=0x1<<22;   // clock DMA2 enable
+	// RESET DMAy STREAMx CONTROL REGISTER
+	DMA2_Stream2->CR =0;
+	// RESET NUMBER NDTR OF DATA OF TRANSFERT REGISTER
+	DMA2_Stream2->NDTR =0;
+	// RESET PERIPH ADRESSES REGISTER
+	DMA2_Stream2->NDTR =0;
+	// RESET MEMORY0 ADRESSES REGISTER
+	DMA2_Stream2->M0AR =0;
+	// RESET MEMORY1 ADRESSES REGISTER
+	DMA2_Stream2->M1AR =0;
+	// DMA LOW INTERRUPT FLAG CLEAR REGISTER FOR stream2 
+	DMA2->LIFCR = (0x1<<16)|(0x1<<18)|(0x1<<19)|(0x1<<20)|(0x1<<21);
+	
+	/*************************************************************/
+	/*-------------DMA2 stream 2 configuration-------------------*/
+	DMA2_Stream2->CR |=0x1<<25 ;  // DMA channel 1
+	DMA2_Stream2->CR |=0x00<<6 ;  // periph vers memoire
+	DMA2_Stream2->CR |=0x0<<9 ;   // l'adresse de périphérique adresse est fixe
+	DMA2_Stream2->CR |=0x3<<11 ;  // taille des données de périph 32 bits
+	DMA2_Stream2->CR |=0x1<<10;   // pointeur d'adresse mémoire est incrémenté 
+	DMA2_Stream2->CR |=0x2<<13;   // taille adresse mémoire est 32bits
+	DMA2_Stream2->CR |=0x1<<8 ;   // activé le mode circulaire
+	DMA2_Stream2->CR |=0x2<<16;   // high priority
+	DMA2_Stream2->CR |=0x00<<21;  // transfert unique
+	/*************************************************************/
+	/*-------------DMA2 stream 2 CR configuration----------------*/
+	DMA2_Stream2->FCR |=0x1<<0;   // halff fifo
+	/*-------------DMA2 stream 2 NDTR configuration--------------*/
+	DMA2_Stream2->NDTR = ADC2d_ANZ;
+	/*-------------DMA2 stream 2 PAR configuration---------------*/
+	DMA2_Stream2->PAR = ADC2_DR_ADDRESS;
+	/*-------------DMA2 stream 2 M0AR configuration--------------*/
+	DMA2_Stream2->M0AR = (uint32_t)(&ADC2_DMA_Buffer);
+	// activation de DMA
+	DMA2_Stream2->CR |=0x1<<0; // DMA enable
+	NVIC_EnableIRQ(DMA2_Stream2_IRQn);
+}
+
+void ADC2_config()
+{
+	// Clock Enable
+
+  RCC->APB2ENR |= 0x00000200;
+  ADC->CCR|= 0x1<<16;
+  ADC2->CR1 = 0x1<<8;     // scan mode enable
+  ADC2->CR2 = 0x1<<2;    // mode de conversion continue
+  //PA1 CHANNEL1 ADC2
+	ADC2->SQR3 |= 0x1<<0;
+  ADC2->SMPR2 |=0;          // 3 cycles
+	//PA2 CHANNEL1 ADC2
+  ADC2->SQR3=0x2<<5;
+  ADC2->SMPR1=0x1<<3;       // 15 cycles
+  //PA3 CHANNEL1 ADC2
+  ADC2->SQR3=0x3<<10;
+  ADC2->SMPR1=0x1<<7;        // 28 cycles
+}
+void P_ADC2d_Start(void)
+{
+
+  /* Enable the selected ADC DMA request after last transfer */
+	ADC2->CR2 |= (uint32_t)ADC_CR2_DDS;   // ADC2->CR2 |= 0x1<<9;  DMA disable selection
+
+  /* Enable the selected ADC DMA request */
+    ADC2->CR2 |= (uint32_t)ADC_CR2_DMA;  //  ADC2->CR2 |= 0x1<<8; mode d'accés à la mémoire est activé
+ 
+  /* Set the ADON bit to wake up the ADC from power down mode */
+    ADC2->CR2 |= (uint32_t)ADC_CR2_ADON;  //  ADC2->CR2 |= 0x1<<0 ; ADC est activé 
+
+    /* Enable the selected ADC conversion for regular group */
+    ADC2->CR2 |= (uint32_t)ADC_CR2_SWSTART;  //  ADC2->CR2 |= 0x1<<30;  start conversion of regular channels 
+}
+void UsartInit()
+{
+  // Enable clock for GPIOB
+  RCC->AHB1ENR |= 0x00000002;
+  // Enable clock for USART3
+  RCC->APB1ENR|=0x00040000;
+  //enable USART3_TX to PB10 and USART3_RX to PB11
+  GPIOB->AFR[1]=0x00007700;
+  // configuring the USART3 ALTERNATE function  to PB10 and PB11
+  GPIOB->MODER|=0x2AA00000;
+  //  BaudRate:9600
+  USART3->BRR=0x1120;
+  //USART3->BRR     = 0x0890;      // 19200 baud
+  //USART4->BRR     = 0x0450;      // 38400 baud
+  //USART4->BRR     = 0x02e0;      // 57600 baud
+  //USART4->BRR     = 0x016d;      // 115200 baud
+
+  USART3->CR3 |= 0x80;  //DMA Enable transmitter
+
+  // USART3 enable
+  USART3->CR1|=0x0000202C;
+}
+
+/**********************************************************************************
+    //TRANSMISION 1 seul caractère
+ **********************************************************************************/
+
+void SendChar(char Tx)
+{
+	while((USART3->SR&0x80)==0);  // On attend à ce que TXBUFF soit vide (libere) ou (FLAG TXNE=1) ou Le caractere est envoyé
+	USART3->DR=Tx;
+}
+
+/**********************************************************************************
+    //TRANSMISION d'une chaine caractère: STRING
+ **********************************************************************************/
+void SendTxt(char *Adr)
+{
+  while(*Adr)
+  {
+    SendChar(*Adr);
+    Adr++;
+  }
+}
+char receive_data()
+{
+char RXCH = USART3->DR;
+return RXCH;
+}
+
+void Delay(int ncount)
+{
+	while(ncount--);
+}
+
+void SystemInit_1() /// CLK_TIMER=168MHz
+{
+
+  RCC->CFGR |= 0x00009400;        // AHB_presc=1  APB1_presc=4 APB2_pres=2 PPRE1=101(APB2)   PPRE2=100(APB1)  HPRE=0000(AHB)
+  RCC->CR |= 0x00010000;          // HSE_ON
+  while (!(RCC->CR & 0x00020000));// wait until HSE READY
+
+  RCC->PLLCFGR = 0x07402A04;      // PLL  M=4, N=168, P=2  Q=7 -> frequence  168 Mhz
+  RCC->CR |= 0x01000000;          // PLL_ON
+  while(!(RCC->CR & 0x02000000)); // wait Pll_ready
+
+  FLASH->ACR = 0x00000605;        // Flash ROM icin 5 Wait state secelim ve ART yi aktif edelim (Rehber Sayfa 55)
+  RCC->CFGR |= 0x00000002;        // Sistem Clk u PLL uzerinden besleyelim
+  while ((RCC->CFGR & 0x0000000F) != 0x0000000A); // Besleninceye kadar bekle
+
+}
+void config_PIN_ADC()
+{
+	RCC->AHB1ENR |= 0x1<<0; // Enable clock for GPIOA
+	GPIOA->MODER |= 0x000000FC; // MODE Register -> PA1,PA2, & PA3 are analog inputs
+	GPIOA->OSPEEDR |=0XFFFFFFFF; // very high speed 
+}
+void Config_PWM(void)  // groupe APB1-> F_clk=42 Mhz
+{
+	RCC->APB1ENR |= 0x1<<2; // CLOCK ENABLE FOR TIMER4
+	RCC->AHB1ENR |= 0x1<<3; //CLOCK ENABLE FOR GPIOD
+	GPIOD->MODER = 0xAA000000; // ALTERNATE FUNCTION FOR PD12 PD13 PD14 PD15
+	GPIOD->AFR[1] = 0x22220000; //ATTRIBUATE THE ALTERNATE TIM4 FUNCTION TO THE 4 PINS PD12 PD13 PD14 PD15
+	TIM4->CCER = 0x1111;
+	TIM4->CCMR1=0x6060;
+	TIM4->CCMR2=0x6060;
+	TIM4->CR1 = 0x0001;
+	TIM4->PSC = 1000;
+	TIM4->ARR = 250;
+	// Tcycle=[(1000+1)*(250+1)]/42Mhz=5.98ms=6ms
+	TIM4->CCR1 = 0;
+	TIM4->CCR2 = 0;
+	TIM4->CCR3 = 0;
+	TIM4->CCR4 = 0;
+}
+/*void exticonf0(void)
+{
+   RCC->APB2ENR |=0x000004000; //clock SYSCFG - system configuration controller , necessary for interrupt
+   SYSCFG->EXTICR[0] |= 0x0000; //select PA0 to make IRQ EXTI 1
+   EXTI->RTSR |= 0x00000001; // allow positive edge interrupt for EXTI0 // front montant 
+   EXTI->IMR |=  0x00000001; // enable interrupt on EXTI0  // autorisaion d'interruption 
+   NVIC_EnableIRQ(EXTI0_IRQn); //enable IRQ for ext. signals , line EXTI0_IRQn;
+   NVIC_SetPriority(EXTI0_IRQn,8); // valeur de priorité entre 5 et 8 // 8 hight priority
+}*/
+
+int main()
+{
+	config_PIN_ADC();
+	SystemInit_1();
+	DMA_config();
+	ADC2_config();
+	UsartInit();
+	Config_PWM();
+	//exticonf0();
+	P_ADC2d_Start();
+	while(1)
+	{}
+}
+
+void DMA2_Stream2_IRQHandler()
+{
+
+  if(DMA2->LISR&(1<<21))
+  {
+    ncount++;
+	  adc_wert=ADC2_DMA_Buffer[0];
+		TIM4->CCR1 = adc_wert;
+		adc_wert=ADC2_DMA_Buffer[1];
+		TIM4->CCR2 = adc_wert;
+		adc_wert=ADC2_DMA_Buffer[2];
+		TIM4->CCR3 = adc_wert;
+		/*sprintf(caractere," %d "," %d "," %d ",ADC2_DMA_Buffer[0],ADC2_DMA_Buffer[1],ADC2_DMA_Buffer[2]);
+		SendTxt(caractere);
+		SendTxt("%n");
+		Delay(0xFFFFF);*/
+		if((USART3->SR & 0x0020)!=0) //if((USART3->SR & 0x0020)) FLAG RXNE=1 BUFFER_RX est plein est pret à lir
+		{
+			char read_character=receive_data(); //lecture du caractere et Le flag RXNE reviend à 0
+			
+			if(read_character=='A')
+			{
+				TIM4->CCR4 = 255;
+			}
+			if(read_character=='B')
+			{
+				TIM4->CCR4 = 140;
+			}
+			if(read_character=='C')
+			{
+				TIM4->CCR4 = 0;
+			}
+	      }
+			}
+
+	
+
+    DMA2->LIFCR|=1<<21;
+  }
+
+
+
